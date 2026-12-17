@@ -1,0 +1,60 @@
+name: Sync upstream
+
+on:
+  schedule:
+    # 北京时间每天 03:00（UTC 19:00）
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: 同步上游
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 调用 merge-upstream 同步 main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          RESP_FILE="$(mktemp)"
+          HTTP_CODE=$(curl -sS -o "$RESP_FILE" -w '%{http_code}' \
+            --connect-timeout 10 --max-time 60 \
+            -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${REPO}/merge-upstream" \
+            -d '{"branch":"main"}')
+          echo "HTTP ${HTTP_CODE}"; cat "$RESP_FILE"; echo
+          case "$HTTP_CODE" in
+            200)
+              MERGE_TYPE=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('merge_type',''))" "$RESP_FILE" 2>/dev/null || echo "")
+              case "$MERGE_TYPE" in
+                fast-forward) echo "✅ 已快进到上游最新" ;;
+                merge)        echo "✅ 已合并上游新提交" ;;
+                none)         echo "✅ 已是最新，无需同步" ;;
+                *)            echo "✅ 同步成功" ;;
+              esac
+              ;;
+            409)
+              echo "::error::上游与 fork 有冲突，自动合并失败，请网页点 Sync fork 手动处理"
+              exit 1
+              ;;
+            401|403)
+              echo "::error::令牌没有写权限，请检查 Settings > Actions > General > Workflow permissions"
+              exit 1
+              ;;
+            *)
+              echo "::error::同步失败 HTTP ${HTTP_CODE}"
+              exit 1
+              ;;
+          esac
